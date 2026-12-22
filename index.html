@@ -1,0 +1,260 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+		<meta name="theme-color" content="#56C9D1">
+		<meta name="apple-mobile-web-app-capable" content="yes">
+		<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+		<title>Flappy Bird</title>
+		<link rel="manifest" href="manifest.json">
+		<link rel="icon" href="icon-192.png">
+		<link rel="apple-touch-icon" href="apple-touch-icon.png">
+		<style>
+			@font-face {
+				font-family: OSPixelSans;
+				src: url(OSPixelSans.ttf);
+			}
+
+			body {
+				margin: 0;
+				overflow: hidden;
+				background: #56C9D1;
+			}
+
+			canvas {
+				position: fixed;
+				top: 0;
+				left: 0;
+				touch-action: none;
+				user-select: none;
+				-webkit-user-select: none;
+			}
+		</style>
+	</head>
+
+	<body>
+		<canvas></canvas>
+		<script>
+			// Distances are in sprite pixels, speeds in sprite pixels per frame at 60 fps.
+			const GRAVITY = 0.125, FLAP = -2.3125, MAX_FALL = 2.5;
+			const BIRD_X = 28, BIRD_W = 17, BIRD_H = 12;
+			const PIPE_W = 28, PIPE_SPACING = 72, GAP = 50;
+			const FRAME = 1000 / 60;
+
+			const canvas = document.querySelector('canvas');
+			const ctx = canvas.getContext('2d');
+			const pipeImg = new Image(), birdImg = new Image();
+			pipeImg.src = 'Sprite-0001.png';
+			birdImg.src = 'Sprite-0002.png';
+
+			let scale, left, right, sky, ground;               // visible area
+			let state, y, speed, angle, pipes, score, frames;  // state: ready, playing or dead
+			let lastY, lastAngle;                              // values one frame ago, for smooth drawing
+			let best = Number(document.cookie.match(/best=(\d+)/)?.[1] || 0);
+
+			function saveBest() {
+				document.cookie = `best=${best}; max-age=31536000; SameSite=Lax`;
+			}
+
+			// Centre the original 144x202 playfield and let bigger screens see more around it.
+			function resize() {
+				canvas.width = Math.ceil(innerWidth * devicePixelRatio);
+				canvas.height = Math.ceil(innerHeight * devicePixelRatio);
+				canvas.style.width = canvas.width / devicePixelRatio + 'px';
+				scale = Math.max(1, Math.floor(Math.min(canvas.width / 144, canvas.height / 202)));
+				const w = Math.floor(canvas.width / scale), h = Math.floor(canvas.height / scale);
+				left = -Math.floor((w - 144) / 2);
+				right = left + w + 1;
+				sky = -Math.floor((h - 202) / 2);
+				ground = sky + h;
+			}
+
+			function reset() {
+				state = 'ready';
+				y = lastY = 100;
+				speed = angle = lastAngle = score = frames = 0;
+				pipes = [];
+			}
+
+			function flap() {
+				if (state === 'dead') {
+					if (frames > 40 && y === ground - BIRD_H) reset();
+					return;
+				}
+				state = 'playing';
+				if (y > sky - 24) {
+					speed = FLAP;
+					angle = 45;
+				}
+			}
+
+			function die() {
+				state = 'dead';
+				frames = 0;
+				best = Math.max(best, score);
+				saveBest();
+			}
+
+			function movePipes() {
+				const last = pipes.at(-1);
+				if (!last || last.x < right) {
+					const x = last ? last.x + PIPE_SPACING : Math.max(244, right);
+					pipes.push({ x, gap: 40 + Math.floor(Math.random() * 71) });
+				}
+				for (const pipe of pipes) {
+					pipe.x--;
+					if (pipe.x === BIRD_X - 6) score++;   // bird and pipe centres line up
+				}
+				if (pipes[0].x < left - PIPE_W) pipes.shift();
+			}
+
+			// The bird's box is slightly smaller than its sprite because its corners are empty.
+			function hits(pipe) {
+				return pipe.x < BIRD_X + BIRD_W - 2 && pipe.x + PIPE_W > BIRD_X + 2
+					&& (y + 1 < pipe.gap || y + BIRD_H - 1 > pipe.gap + GAP);
+			}
+
+			function update() {
+				frames++;
+				lastY = y;
+				lastAngle = angle;
+				if (state === 'ready') {
+					y = 100 + Math.sin(frames / 10) * 4;
+					return;
+				}
+				const fall = state === 'dead' ? 2 : 1;   // a dead bird drops faster
+				y = Math.min(y + speed, ground - BIRD_H);
+				speed = Math.min(speed + GRAVITY * fall, MAX_FALL * fall);
+				angle = Math.max(angle - 1.5 * fall, -90);
+
+				if (state === 'playing') {
+					movePipes();
+					if (y === ground - BIRD_H || pipes.some(hits)) die();
+				}
+			}
+
+			// The sprite is a squashed top pipe: row 0 is the body, rows 1-5 are the lip.
+			function drawPipe(x, end, length) {
+				const row = (n, top, height) => ctx.drawImage(pipeImg, 0, n, PIPE_W, 1, x, end - top, PIPE_W, height);
+				row(0, length, length - 13);
+				row(1, 13, 1);
+				row(2, 12, 1);
+				row(3, 11, 9);
+				row(4, 2, 1);
+				row(5, 1, 1);
+			}
+
+			// Browsers blur the edges of text, so read which dots of the font are filled
+			// and draw them as squares instead. Each text is only read once.
+			const texts = {};
+			function readText(text) {
+				const c = document.createElement('canvas').getContext('2d');
+				c.canvas.width = 1000;
+				c.canvas.height = 90;
+				c.font = '200px OSPixelSans';   // makes every font dot 10 pixels wide
+				c.fillText(text, 0, 70);
+				const { data } = c.getImageData(0, 0, 1000, 90);
+				const dots = [];
+				for (let x = 0; x < 100; x++)
+					for (let y = 0; y < 9; y++)
+						if (data[((y * 10 + 5) * 1000 + x * 10 + 5) * 4 + 3] > 127) dots.push([x, y - 7]);
+				return dots;
+			}
+
+			function drawText(text, y, size = 1) {
+				const dots = texts[text] ||= readText(text);
+				const width = dots.at(-1)[0] + 1;
+				const x = 72 - Math.round(width * size / 2);
+				ctx.fillStyle = '#4C2A3A';
+				for (const [dx, dy] of dots) ctx.fillRect(x + (dx - 1) * size, y + (dy - 1) * size, 3 * size, 3 * size);
+				ctx.fillStyle = '#fff';
+				for (const [dx, dy] of dots) ctx.fillRect(x + dx * size, y + dy * size, size, size);
+			}
+
+			// Physics runs at 60 fps but screens can be faster, so draw partway between the
+			// last two updates. t (0 to 1) is how far along we are.
+			function draw(t) {
+				const snap = n => Math.round(n * scale) / scale;   // round to whole screen pixels
+				const birdY = snap(lastY + (y - lastY) * t);
+				const birdAngle = lastAngle + (angle - lastAngle) * t;
+				const pipeShift = state === 'playing' ? snap(1 - t) : 0;
+
+				ctx.setTransform(1, 0, 0, 1, 0, 0);
+				ctx.clearRect(0, 0, canvas.width, canvas.height);
+				ctx.setTransform(scale, 0, 0, scale, -left * scale, -sky * scale);
+				ctx.imageSmoothingEnabled = false;
+
+				for (const pipe of pipes) {
+					const x = pipe.x + pipeShift, gap = pipe.gap;
+					drawPipe(x, gap, gap - sky);
+					ctx.save();
+					ctx.scale(1, -1);
+					drawPipe(x, -gap - GAP, ground + 1 - gap - GAP);
+					ctx.restore();
+				}
+
+				ctx.save();
+				ctx.translate(BIRD_X + BIRD_W / 2, birdY + BIRD_H / 2);
+				ctx.rotate(-Math.min(birdAngle, 20) * Math.PI / 180);
+				ctx.drawImage(birdImg, -BIRD_W / 2, -BIRD_H / 2);
+				ctx.restore();
+
+				if (state === 'ready') {
+					drawText('Flappy Bird', 40);
+					drawText('Get Ready', 68);
+					drawText('Tap to flap', 150);
+				} else if (state === 'playing' || y < ground - BIRD_H) {
+					drawText(score, 30, 2);
+				} else {
+					drawText('Game Over', 56);
+					ctx.fillStyle = '#4C2A3A';
+					ctx.fillRect(26, 70, 92, 48);
+					ctx.fillStyle = '#DED895';
+					ctx.fillRect(27, 71, 90, 46);
+					drawText(`Score ${score}`, 89);
+					drawText(`Best ${best}`, 106);
+					drawText('Tap to retry', 142);
+				}
+
+				if (state === 'dead' && frames < 10) {   // white flash on impact
+					ctx.fillStyle = `rgba(255, 255, 255, ${1 - frames / 10})`;
+					ctx.fillRect(left, sky, right - left, ground - sky + 1);
+				}
+			}
+
+			// Button 0 is X on PlayStation (A on Xbox), button 2 is X on Xbox.
+			let padDown = false;
+			function checkController() {
+				const down = navigator.getGamepads?.().some(pad => pad?.buttons[0]?.pressed || pad?.buttons[2]?.pressed);
+				if (down && !padDown) flap();
+				padDown = down;
+			}
+
+			// Always run 60 updates per second, whatever the screen's refresh rate.
+			let last = 0;
+			function loop(now) {
+				checkController();
+				if (now - last > 100) last = now - FRAME;   // skip time spent in the background
+				while (now - last > FRAME - 1) {
+					update();
+					last += FRAME;
+				}
+				draw(Math.max(0, (now - last) / FRAME));
+				requestAnimationFrame(loop);
+			}
+
+			addEventListener('resize', resize);
+			addEventListener('pointerdown', flap);
+			addEventListener('keydown', e => {
+				if ((e.code === 'Space' || e.code === 'ArrowUp') && !e.repeat) flap();
+			});
+
+			if (location.protocol.startsWith('http')) navigator.serviceWorker?.register('sw.js');
+			saveBest();   // renews the cookie on every visit
+			resize();
+			reset();
+			document.fonts.load('20px OSPixelSans').finally(() => requestAnimationFrame(loop));
+		</script>
+	</body>
+</html>
